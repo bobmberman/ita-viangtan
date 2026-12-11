@@ -1,0 +1,86 @@
+rules_version = '2';
+
+/**
+ * Firestore Security Rules — ระบบเปิดเผยข้อมูลสาธารณะ ITA เทศบาลตำบลเวียงตาล
+ *
+ * สิทธิ์การใช้งานตาม BLUEPRINT.md:
+ * - ประชาชน / ป.ป.ช. (Public): อ่าน fiscal_years, indicators, ita_items ได้ทั้งหมด
+ * - SUPER_ADMIN: จัดการได้ทุก collection (ปีงบประมาณ, ตัวชี้วัด, หัวข้อ O-Item ทุกกอง, รายชื่อผู้ใช้)
+ * - STAFF: เพิ่ม/แก้ไข/ลบ ita_items ได้เฉพาะข้อที่ department ตรงกับกองของตนเอง
+ */
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function hasProfile() {
+      return isSignedIn() && exists(userPath());
+    }
+
+    function userProfile() {
+      return get(userPath()).data;
+    }
+
+    function isSuperAdmin() {
+      return hasProfile() && userProfile().role == 'SUPER_ADMIN';
+    }
+
+    function isStaff() {
+      return hasProfile() && userProfile().role == 'STAFF';
+    }
+
+    function isOwnDepartment(dept) {
+      return isStaff()
+        && dept is string
+        && userProfile().department is string
+        && dept == userProfile().department;
+    }
+
+    // users/{uid}: อ่านข้อมูลตนเองได้ หรือ SUPER_ADMIN อ่าน/จัดการได้ทั้งหมด
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isSuperAdmin());
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // fiscal_years/{yearId}: สาธารณะอ่านได้, SUPER_ADMIN จัดการได้
+    match /fiscal_years/{yearId} {
+      allow read: if true;
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // indicators/{indicatorId}: สาธารณะอ่านได้, SUPER_ADMIN จัดการได้
+    match /indicators/{indicatorId} {
+      allow read: if true;
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // ita_items/{itemId}: สาธารณะอ่านได้
+    // - SUPER_ADMIN จัดการได้ทั้งหมด
+    // - STAFF เพิ่ม/แก้ไข/ลบได้เฉพาะข้อที่ตรงกับ department ของตนเอง และห้ามเปลี่ยนไปกองอื่น
+    match /ita_items/{itemId} {
+      allow read: if true;
+
+      allow create: if isSuperAdmin()
+        || isOwnDepartment(request.resource.data.department);
+
+      allow update: if isSuperAdmin()
+        || (
+          isOwnDepartment(resource.data.department)
+          && isOwnDepartment(request.resource.data.department)
+        );
+
+      allow delete: if isSuperAdmin()
+        || isOwnDepartment(resource.data.department);
+    }
+
+    // ปฏิเสธการเข้าถึง collection อื่นทั้งหมดโดยปริยาย
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
